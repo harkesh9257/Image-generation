@@ -23,7 +23,7 @@ MODEL_DEFAULTS: Dict[str, Dict] = {
         "repo_id": "black-forest-labs/FLUX.1-schnell",
         "steps": 4,
         "guidance": 0.0,
-        "requires_token": False,
+        "requires_token": True,
     },
     "sdxl": {
         "repo_id": "stabilityai/stable-diffusion-xl-base-1.0",
@@ -50,7 +50,7 @@ class DeviceConfig:
 
 @dataclass
 class PipelineConfig:
-    model: str = "flux-schnell"
+    model: str = "sdxl"
     aspect: str = "1:1"
     steps: Optional[int] = None
     guidance: Optional[float] = None

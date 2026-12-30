@@ -29,7 +29,7 @@ subprocess.run(["bash", f"{REPO_DIR}/setup_kaggle.sh"], check=True)
 subprocess.run([
     "python", f"{REPO_DIR}/main.py",
     "--prompt", "cinematic portrait of a cyberpunk astronaut in neon rain, 8k, detailed",
-    "--model", "flux-schnell",
+    "--model", "sdxl",
     "--aspect", "16:9",
 ], check=True)
 ```
