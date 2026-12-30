@@ -91,6 +91,81 @@ class ImageGenerator:
             if hasattr(self.pipe, "enable_vae_slicing"):
                 self.pipe.enable_vae_slicing()
 
+    def _encode_sdxl_long_prompt(
+        self,
+        prompt: str,
+        negative_prompt: Optional[str] = None,
+        max_chunks: int = 8,
+    ):
+        """Encode 300+ word prompts (up to ~600 tokens) by chunking across SDXL's two CLIP encoders."""
+        tok1, tok2 = self.pipe.tokenizer, self.pipe.tokenizer_2
+        enc1, enc2 = self.pipe.text_encoder, self.pipe.text_encoder_2
+        device = self.device
+
+        def tokenize_chunks(tokenizer, text: str):
+            raw = tokenizer(
+                text or "",
+                add_special_tokens=False,
+                truncation=False,
+            )["input_ids"]
+            chunk_len = tokenizer.model_max_length - 2  # 75 tokens + BOS + EOS
+            if not raw:
+                return [[]]
+            chunks = [raw[i : i + chunk_len] for i in range(0, len(raw), chunk_len)]
+            return chunks[:max_chunks]
+
+        pos_c1 = tokenize_chunks(tok1, prompt)
+        pos_c2 = tokenize_chunks(tok2, prompt)
+        neg_c1 = tokenize_chunks(tok1, negative_prompt or "")
+        neg_c2 = tokenize_chunks(tok2, negative_prompt or "")
+
+        num_chunks = max(len(pos_c1), len(pos_c2), len(neg_c1), len(neg_c2))
+
+        def encode_pair(tok, enc, chunks, pad_id: int, need_pooled: bool = False):
+            bos = tok.bos_token_id if tok.bos_token_id is not None else 49406
+            eos = tok.eos_token_id if tok.eos_token_id is not None else 49407
+            max_len = tok.model_max_length
+
+            hidden_list = []
+            pooled_list = []
+            for idx in range(num_chunks):
+                body = chunks[idx] if idx < len(chunks) else []
+                ids = [bos] + body + [eos]
+                ids += [pad_id] * (max_len - len(ids))
+                tensor = torch.tensor([ids], dtype=torch.long, device=device)
+                with torch.no_grad():
+                    out = enc(tensor, output_hidden_states=True)
+                hidden_list.append(out.hidden_states[-2])
+                if need_pooled:
+                    pooled_list.append(out[0])
+
+            cat_hidden = torch.cat(hidden_list, dim=1)
+            if not need_pooled:
+                return cat_hidden, None
+            # Blend non-empty chunk pooled vectors so later words also contribute globally
+            active = max(1, len(chunks))
+            pooled = torch.stack(pooled_list[:active], dim=0).mean(dim=0)
+            return cat_hidden, pooled
+
+        # CLIP-L pads with eos_token_id (49407); OpenCLIP CLIP-G pads with 0
+        pad1 = tok1.pad_token_id if tok1.pad_token_id is not None else tok1.eos_token_id
+        pad2 = tok2.pad_token_id if tok2.pad_token_id is not None else 0
+
+        pos_h1, _ = encode_pair(tok1, enc1, pos_c1, pad1, need_pooled=False)
+        pos_h2, pos_pooled = encode_pair(tok2, enc2, pos_c2, pad2, need_pooled=True)
+        neg_h1, _ = encode_pair(tok1, enc1, neg_c1, pad1, need_pooled=False)
+        neg_h2, neg_pooled = encode_pair(tok2, enc2, neg_c2, pad2, need_pooled=True)
+
+        prompt_embeds = torch.cat([pos_h1, pos_h2], dim=-1)
+        negative_prompt_embeds = torch.cat([neg_h1, neg_h2], dim=-1)
+        return (
+            prompt_embeds,
+            negative_prompt_embeds,
+            pos_pooled,
+            neg_pooled,
+            num_chunks,
+        )
+
     def generate(
         self,
         prompt: str,
@@ -110,15 +185,39 @@ class ImageGenerator:
         generator = torch.Generator(device=gen_device).manual_seed(seed) if seed is not None else None
 
         kwargs = {
-            "prompt": prompt,
             "width": width,
             "height": height,
             "num_inference_steps": num_steps,
             "guidance_scale": guidance_scale,
             "generator": generator,
         }
-        if self.model_name == "sdxl" and negative_prompt:
-            kwargs["negative_prompt"] = negative_prompt
+        if self.model_name == "sdxl":
+            def _tok_len(tok, text: str) -> int:
+                return len(tok(text or "", add_special_tokens=False, truncation=False)["input_ids"])
+
+            tok_len = max(_tok_len(self.pipe.tokenizer, prompt), _tok_len(self.pipe.tokenizer_2, prompt))
+            neg_len = max(
+                _tok_len(self.pipe.tokenizer, negative_prompt or ""),
+                _tok_len(self.pipe.tokenizer_2, negative_prompt or ""),
+            )
+            if tok_len > 75 or neg_len > 75:
+                p_emb, n_emb, p_pool, n_pool, n_chunks = self._encode_sdxl_long_prompt(
+                    prompt, negative_prompt
+                )
+                print(
+                    f"Long prompt encoded: {tok_len} tokens across {n_chunks} chunks (no 77-token truncation).",
+                    flush=True,
+                )
+                kwargs["prompt_embeds"] = p_emb
+                kwargs["negative_prompt_embeds"] = n_emb
+                kwargs["pooled_prompt_embeds"] = p_pool
+                kwargs["negative_pooled_prompt_embeds"] = n_pool
+            else:
+                kwargs["prompt"] = prompt
+                if negative_prompt:
+                    kwargs["negative_prompt"] = negative_prompt
+        else:
+            kwargs["prompt"] = prompt
 
         if progress_callback is not None:
             def _on_step_end(pipe, step_index, timestep, callback_kwargs):

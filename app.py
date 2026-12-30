@@ -150,10 +150,8 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
 
         status = (
             f"Done in {elapsed}s | {image.size[0]}x{image.size[1]} | "
-            f"model={model_name} | seed={seed}\nSaved: {img_path}"
+            f"model={model_name} | seed={seed} | words={len(prompt.split())}\nSaved: {img_path}"
         )
-        if model_name == "sdxl" and len(prompt.split()) > 55:
-            status += "\nWarning: Prompt >55 words — SDXL ignores words past ~77 CLIP tokens."
         return image, status
 
     def run_sprite_sheet(
@@ -278,9 +276,9 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                 with gr.Row():
                     with gr.Column(scale=1):
                         prompt = gr.Textbox(
-                            label="Prompt (keep under ~55 words for SDXL)",
+                            label="Prompt (supports 300–600+ words via chunked encoding)",
                             placeholder="Describe the image you want to generate...",
-                            lines=4,
+                            lines=6,
                         )
                         negative_prompt = gr.Textbox(
                             label="Negative Prompt (used for SDXL)",
