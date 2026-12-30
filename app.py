@@ -4,6 +4,7 @@ import os
 import random
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -237,12 +238,32 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(line_buffering=True)
+
     args = parse_args()
     cfg = PipelineConfig.from_yaml(args.config)
+    print("Building Gradio prompt interface...", flush=True)
     demo = build_ui(cfg).queue()
 
     if args.tunnel == "gradio":
-        demo.launch(server_name="0.0.0.0", server_port=args.port, share=True)
+        print(f"Launching Gradio + public share link on port {args.port}...", flush=True)
+        _, local_url, share_url = demo.launch(
+            server_name="0.0.0.0",
+            server_port=args.port,
+            share=True,
+            prevent_thread_lock=True,
+        )
+        print(f"\n>>> LOCAL URL:  {local_url}", flush=True)
+        print(f">>> PUBLIC URL: {share_url} <<<\n", flush=True)
+        try:
+            while True:
+                time.sleep(30)
+                print(f"[alive] {share_url or local_url}", flush=True)
+        except KeyboardInterrupt:
+            print("Shutting down...", flush=True)
     elif args.tunnel == "bore":
         bore_bin = ensure_bore()
         demo.launch(

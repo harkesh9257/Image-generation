@@ -22,10 +22,10 @@ else:
     subprocess.run(["git", "clone", "--depth", "1", "https://github.com/harkesh9257/Image-generation.git", REPO_DIR], check=True)
 
 subprocess.run(["bash", f"{REPO_DIR}/setup_kaggle.sh"], check=True)
-subprocess.run(["python", f"{REPO_DIR}/app.py", "--tunnel", "bore"], check=True)
+subprocess.run(["python", "-u", f"{REPO_DIR}/app.py", "--tunnel", "gradio"], check=True)
 ```
 
-*(Change `"bore"` to `"gradio"` if you prefer a `*.gradio.live` link instead of `http://bore.pub:<PORT>`.)*
+*(Change `"gradio"` to `"bore"` if you want a `http://bore.pub:<PORT>` link instead of `*.gradio.live`.)*
 
 ## One-Command Kaggle CLI Runner
 
