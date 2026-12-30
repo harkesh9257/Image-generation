@@ -1,9 +1,9 @@
 # Default configuration for 2K AI Image Generation & Upscaling Pipeline
 
-model: sdxl              # Options: sdxl (no token), flux-schnell / flux-dev (need HF_TOKEN)
+model: flux-dev-4bit     # Best quality, zero HF_TOKEN! Options: flux-dev-4bit, juggernaut-xl, dreamshaper-xl, realvis-xl, sdxl, flux-dev, flux-schnell
 aspect: "1:1"            # Options: 1:1, 16:9, 9:16, 4:3, 3:4
-steps: null              # null = use model default (flux-dev: 28, flux-schnell: 4, sdxl: 30)
-guidance: null           # null = use model default (flux-dev: 3.5, flux-schnell: 0.0, sdxl: 7.0)
+steps: null              # null = use model default
+guidance: null           # null = use model default
 
 upscale:
   enabled: true
@@ -16,4 +16,5 @@ devices:
   upscaler: "cuda:1"     # Automatically falls back to cuda:0 if only 1 GPU is present
 
 output_dir: "/kaggle/working/outputs"
-cache_dir: "/kaggle/working/cache"
+# Store large model weights in /tmp to avoid filling Kaggle's 19.5 GiB /kaggle/working limit
+cache_dir: "/tmp/hf_cache"

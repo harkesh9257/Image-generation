@@ -259,8 +259,9 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
         )
         return sheet, status
 
-    default_model = cfg.model if cfg.model in MODEL_DEFAULTS else "sdxl"
+    default_model = cfg.model if cfg.model in MODEL_DEFAULTS else "flux-dev-4bit"
     default_meta = MODEL_DEFAULTS[default_model]
+    model_choices = [(meta.get("label", key), key) for key, meta in MODEL_DEFAULTS.items()]
     gpu_info = (
         f"{torch.cuda.device_count()} GPU(s): "
         + ", ".join(torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count()))
@@ -268,32 +269,55 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
         else "CPU mode"
     )
 
+    def clear_model_cache() -> str:
+        if state["generator"] is not None:
+            state["generator"].unload()
+            state["generator"] = None
+            state["model_name"] = None
+        freed = 0.0
+        for p_str in {cfg.cache_dir, "/kaggle/working/cache"}:
+            p = Path(p_str)
+            if p.exists():
+                for child in p.iterdir():
+                    if child.name.endswith(".pth"):
+                        continue
+                    size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file()) if child.is_dir() else child.stat().st_size
+                    freed += size / (1024 ** 3)
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+        return f"Cleared ~{freed:.2f} GB of cached model weights (kept upscaler .pth & outputs)."
+
     with gr.Blocks(title="2K AI Image Generator") as demo:
-        gr.Markdown(f"# 2K AI Image Generation & Upscaling\nRunning on **{gpu_info}**")
+        gr.Markdown(
+            f"# 2K AI Image Generation & Upscaling\nRunning on **{gpu_info}** | "
+            "Default: **FLUX.1-dev 4-bit** (native 512-token T5, zero `HF_TOKEN` needed)"
+        )
 
         with gr.Tabs():
             with gr.Tab("Single 2K Image"):
                 with gr.Row():
                     with gr.Column(scale=1):
                         prompt = gr.Textbox(
-                            label="Prompt (supports 300–600+ words via chunked encoding)",
+                            label="Prompt (native 512-token T5 on FLUX; chunked 300–600+ words on SDXL)",
                             placeholder="Describe the image you want to generate...",
                             lines=6,
                         )
                         negative_prompt = gr.Textbox(
-                            label="Negative Prompt (used for SDXL)",
+                            label="Negative Prompt (used for SDXL models only)",
                             value="blurry, low quality, distorted, watermark, text, monochrome, grayscale",
                             lines=2,
                         )
                         with gr.Row():
                             model_dd = gr.Dropdown(
-                                choices=list(MODEL_DEFAULTS.keys()),
+                                choices=model_choices,
                                 value=default_model,
                                 label="Model",
                             )
                             aspect_dd = gr.Dropdown(
                                 choices=list(ASPECT_RATIOS.keys()),
-                                value=cfg.aspect if cfg.aspect in ASPECT_RATIOS else "16:9",
+                                value=cfg.aspect if cfg.aspect in ASPECT_RATIOS else "9:16",
                                 label="Aspect Ratio",
                             )
                         with gr.Row():
@@ -315,13 +339,16 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                             seed_num = gr.Number(value=-1, precision=0, label="Seed (-1 = random)")
                             upscale_cb = gr.Checkbox(value=cfg.upscale.enabled, label="2K Upscale (RealESRGAN)")
 
-                        generate_btn = gr.Button("Generate 2K Image", variant="primary")
+                        with gr.Row():
+                            generate_btn = gr.Button("Generate 2K Image", variant="primary")
+                            clear_cache_btn = gr.Button("Clear Model Cache")
 
                     with gr.Column(scale=1):
                         output_img = gr.Image(label="Generated Image", type="pil")
                         status_box = gr.Textbox(label="Status / Output Path", interactive=False, lines=3)
 
                 model_dd.change(fn=on_model_change, inputs=[model_dd], outputs=[steps_sl, guidance_sl])
+                clear_cache_btn.click(fn=clear_model_cache, inputs=[], outputs=[status_box])
                 generate_btn.click(
                     fn=run_generation,
                     inputs=[
@@ -355,7 +382,7 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                             lines=10,
                         )
                         sheet_neg = gr.Textbox(
-                            label="Negative Prompt",
+                            label="Negative Prompt (SDXL models only)",
                             value=(
                                 "grid lines, border, frame, collage, multiple objects, text, letters, numbers, "
                                 "watermark, grayscale, monochrome, dark background, photorealistic, 3d cgi"
@@ -364,9 +391,9 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                         )
                         with gr.Row():
                             sheet_model = gr.Dropdown(
-                                choices=list(MODEL_DEFAULTS.keys()),
-                                value=default_model,
-                                label="Model",
+                                choices=model_choices,
+                                value="dreamshaper-xl",
+                                label="Model (DreamShaper XL recommended for fast stickers)",
                             )
                             sheet_grid = gr.Dropdown(
                                 choices=["2x2", "3x3", "4x4"],
@@ -379,8 +406,8 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                                 label="Sheet Size (px)",
                             )
                         with gr.Row():
-                            sheet_steps = gr.Slider(4, 40, step=1, value=25, label="Steps per Sticker")
-                            sheet_guidance = gr.Slider(0.0, 15.0, step=0.5, value=7.0, label="Guidance")
+                            sheet_steps = gr.Slider(4, 40, step=1, value=8, label="Steps per Sticker")
+                            sheet_guidance = gr.Slider(0.0, 15.0, step=0.5, value=2.0, label="Guidance")
                         with gr.Row():
                             sheet_seed = gr.Number(value=-1, precision=0, label="Base Seed (-1 = random)")
                             sheet_trim = gr.Checkbox(value=True, label="Auto-trim & Center White Margin")

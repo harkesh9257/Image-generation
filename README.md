@@ -2,8 +2,15 @@
 
 Modular GitHub-driven 2K image generation pipeline for **Kaggle Free Tier (2× Tesla T4, 16GB VRAM)**.
 
-- **Generators:** `flux-dev` (default, 4-bit NF4), `flux-schnell`, `sdxl`
+- **Generators (No `HF_TOKEN` needed):**
+  - `flux-dev-4bit` *(default)* — `diffusers/FLUX.1-dev-bnb-4bit` (12.5 GB, native 512-token T5, best overall quality & prompt following)
+  - `juggernaut-xl` — `RunDiffusion/Juggernaut-XL-v9` (best cinematic SDXL)
+  - `dreamshaper-xl` — `Lykon/dreamshaper-xl-v2-turbo` (fast 8-step 3D/Pixar/stylized SDXL)
+  - `realvis-xl` — `SG161222/RealVisXL_V5.0` (photorealistic SDXL)
+  - `sdxl` — `stabilityai/stable-diffusion-xl-base-1.0`
+  - Plus gated official `flux-dev` and `flux-schnell` when `HF_TOKEN` is set.
 - **2K Upscaler:** `spandrel` + `RealESRGAN_x2plus` (no `basicsr` dependency)
+- **Disk safety:** Model weights cache in `/tmp/hf_cache` so Kaggle's 19.5 GiB `/kaggle/working` stays free for outputs.
 - **Dual-T4 Support:** Generator on `cuda:0`, upscaler on `cuda:1` (auto-falls back to sequential on 1 GPU)
 
 - **Prompt UI:** `app.py` (Gradio web interface with live step progress bar, `--tunnel gradio` or `--tunnel bore`)

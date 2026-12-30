@@ -1,11 +1,13 @@
 import gc
 import os
+import shutil
 from typing import Callable, Optional
 
 import torch
 from diffusers import (
     AutoencoderKL,
     BitsAndBytesConfig,
+    DPMSolverMultistepScheduler,
     FluxPipeline,
     FluxTransformer2DModel,
     StableDiffusionXLPipeline,
@@ -16,7 +18,7 @@ from config import ASPECT_RATIOS, MODEL_DEFAULTS
 
 
 class ImageGenerator:
-    """Modular base-image generator supporting Flux (4-bit NF4) and SDXL on T4 GPUs."""
+    """Modular base-image generator supporting pre-quantized FLUX (no token) and modern SDXL models."""
 
     def __init__(self, model_name: str, device: str = "cuda:0", cache_dir: Optional[str] = None):
         if model_name not in MODEL_DEFAULTS:
@@ -24,6 +26,7 @@ class ImageGenerator:
 
         self.model_name = model_name
         self.meta = MODEL_DEFAULTS[model_name]
+        self.arch = self.meta.get("arch", "sdxl")
         self.device = device if torch.cuda.is_available() else "cpu"
         self.cache_dir = cache_dir
         self.hf_token = os.environ.get("HF_TOKEN")
@@ -31,42 +34,71 @@ class ImageGenerator:
 
         if self.meta["requires_token"] and not self.hf_token:
             raise EnvironmentError(
-                f"Model '{model_name}' requires HF_TOKEN. Set it via Kaggle Secrets or os.environ['HF_TOKEN']."
+                f"Model '{model_name}' requires HF_TOKEN. Set it via Kaggle Secrets or pick an ungated model."
             )
+
+        if self.cache_dir:
+            os.makedirs(self.cache_dir, exist_ok=True)
+
+    def _log_free_disk(self) -> None:
+        target = self.cache_dir or "."
+        try:
+            free_gb = shutil.disk_usage(target).free / (1024 ** 3)
+            print(f"Cache dir: {target} ({free_gb:.1f} GB free)", flush=True)
+        except Exception:
+            pass
 
     def load(self) -> None:
         if self.pipe is not None:
             return
 
         repo_id = self.meta["repo_id"]
-        dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
+        self._log_free_disk()
 
-        if self.model_name in ("flux-dev", "flux-schnell"):
-            quant_config = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=dtype,
-            )
-            transformer = FluxTransformer2DModel.from_pretrained(
-                repo_id,
-                subfolder="transformer",
-                quantization_config=quant_config,
-                torch_dtype=dtype,
-                token=self.hf_token,
-                cache_dir=self.cache_dir,
-            )
-            self.pipe = FluxPipeline.from_pretrained(
-                repo_id,
-                transformer=transformer,
-                torch_dtype=dtype,
-                token=self.hf_token,
-                cache_dir=self.cache_dir,
-            )
-            # Keep peak VRAM under 16GB on Tesla T4
+        if self.arch == "flux":
+            if self.meta.get("prequantized"):
+                # Pre-quantized BnB 4-bit repo already stores quantization_config; match its bfloat16 compute dtype
+                flux_dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
+                print(f"Loading pre-quantized FLUX 4-bit from {repo_id}...", flush=True)
+                self.pipe = FluxPipeline.from_pretrained(
+                    repo_id,
+                    torch_dtype=flux_dtype,
+                    token=self.hf_token,
+                    cache_dir=self.cache_dir,
+                )
+            else:
+                dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
+                quant_config = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=dtype,
+                )
+                transformer = FluxTransformer2DModel.from_pretrained(
+                    repo_id,
+                    subfolder="transformer",
+                    quantization_config=quant_config,
+                    torch_dtype=dtype,
+                    token=self.hf_token,
+                    cache_dir=self.cache_dir,
+                )
+                self.pipe = FluxPipeline.from_pretrained(
+                    repo_id,
+                    transformer=transformer,
+                    torch_dtype=dtype,
+                    token=self.hf_token,
+                    cache_dir=self.cache_dir,
+                )
+
             if self.device.startswith("cuda"):
                 gpu_idx = int(self.device.split(":")[1]) if ":" in self.device else 0
                 self.pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
+            if hasattr(self.pipe, "vae"):
+                if hasattr(self.pipe.vae, "enable_tiling"):
+                    self.pipe.vae.enable_tiling()
+                if hasattr(self.pipe.vae, "enable_slicing"):
+                    self.pipe.vae.enable_slicing()
         else:
+            dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
             sdxl_kwargs = {
                 "torch_dtype": dtype,
                 "variant": "fp16" if dtype == torch.float16 else None,
@@ -86,7 +118,15 @@ class ImageGenerator:
                 except Exception as exc:
                     print(f"Warning: could not load sdxl-vae-fp16-fix ({exc}); using default VAE.", flush=True)
 
+            print(f"Loading SDXL model from {repo_id}...", flush=True)
             self.pipe = StableDiffusionXLPipeline.from_pretrained(repo_id, **sdxl_kwargs)
+
+            if self.meta.get("scheduler") == "dpmpp":
+                self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+                    self.pipe.scheduler.config,
+                    use_karras_sigmas=True,
+                )
+
             self.pipe.to(self.device)
             if hasattr(self.pipe, "enable_vae_slicing"):
                 self.pipe.enable_vae_slicing()
@@ -108,7 +148,7 @@ class ImageGenerator:
                 add_special_tokens=False,
                 truncation=False,
             )["input_ids"]
-            chunk_len = tokenizer.model_max_length - 2  # 75 tokens + BOS + EOS
+            chunk_len = tokenizer.model_max_length - 2
             if not raw:
                 return [[]]
             chunks = [raw[i : i + chunk_len] for i in range(0, len(raw), chunk_len)]
@@ -118,7 +158,6 @@ class ImageGenerator:
         pos_c2 = tokenize_chunks(tok2, prompt)
         neg_c1 = tokenize_chunks(tok1, negative_prompt or "")
         neg_c2 = tokenize_chunks(tok2, negative_prompt or "")
-
         num_chunks = max(len(pos_c1), len(pos_c2), len(neg_c1), len(neg_c2))
 
         def encode_pair(tok, enc, chunks, pad_id: int, need_pooled: bool = False):
@@ -142,12 +181,10 @@ class ImageGenerator:
             cat_hidden = torch.cat(hidden_list, dim=1)
             if not need_pooled:
                 return cat_hidden, None
-            # Blend non-empty chunk pooled vectors so later words also contribute globally
             active = max(1, len(chunks))
             pooled = torch.stack(pooled_list[:active], dim=0).mean(dim=0)
             return cat_hidden, pooled
 
-        # CLIP-L pads with eos_token_id (49407); OpenCLIP CLIP-G pads with 0
         pad1 = tok1.pad_token_id if tok1.pad_token_id is not None else tok1.eos_token_id
         pad2 = tok2.pad_token_id if tok2.pad_token_id is not None else 0
 
@@ -156,11 +193,9 @@ class ImageGenerator:
         neg_h1, _ = encode_pair(tok1, enc1, neg_c1, pad1, need_pooled=False)
         neg_h2, neg_pooled = encode_pair(tok2, enc2, neg_c2, pad2, need_pooled=True)
 
-        prompt_embeds = torch.cat([pos_h1, pos_h2], dim=-1)
-        negative_prompt_embeds = torch.cat([neg_h1, neg_h2], dim=-1)
         return (
-            prompt_embeds,
-            negative_prompt_embeds,
+            torch.cat([pos_h1, pos_h2], dim=-1),
+            torch.cat([neg_h1, neg_h2], dim=-1),
             pos_pooled,
             neg_pooled,
             num_chunks,
@@ -181,7 +216,7 @@ class ImageGenerator:
         num_steps = steps if steps is not None else self.meta["steps"]
         guidance_scale = guidance if guidance is not None else self.meta["guidance"]
 
-        gen_device = self.device if self.model_name == "sdxl" else "cpu"
+        gen_device = self.device if self.arch == "sdxl" else "cpu"
         generator = torch.Generator(device=gen_device).manual_seed(seed) if seed is not None else None
 
         kwargs = {
@@ -191,7 +226,11 @@ class ImageGenerator:
             "guidance_scale": guidance_scale,
             "generator": generator,
         }
-        if self.model_name == "sdxl":
+
+        if self.arch == "flux":
+            kwargs["prompt"] = prompt
+            kwargs["max_sequence_length"] = 512
+        else:
             def _tok_len(tok, text: str) -> int:
                 return len(tok(text or "", add_special_tokens=False, truncation=False)["input_ids"])
 
@@ -216,8 +255,6 @@ class ImageGenerator:
                 kwargs["prompt"] = prompt
                 if negative_prompt:
                     kwargs["negative_prompt"] = negative_prompt
-        else:
-            kwargs["prompt"] = prompt
 
         if progress_callback is not None:
             def _on_step_end(pipe, step_index, timestep, callback_kwargs):
