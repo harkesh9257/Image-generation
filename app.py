@@ -16,9 +16,33 @@ from PIL import Image
 
 from config import ASPECT_RATIOS, MODEL_DEFAULTS, PipelineConfig
 from generator import ImageGenerator
+from sprite_sheet import stitch_sprite_sheet
 from upscaler import ImageUpscaler
 
 BORE_URL = "https://github.com/ekzhang/bore/releases/download/v0.5.1/bore-v0.5.1-x86_64-unknown-linux-musl.tar.gz"
+
+DEFAULT_SHEET_STYLE = (
+    "chibi 2D sticker mascot, thick crisp dark charcoal outline, vibrant flat cel shading, "
+    "isolated centered on solid pure white background"
+)
+DEFAULT_SHEET_ITEMS = "\n".join([
+    "muscular crimson-red berserker mascot wearing bronze shoulder armor and spiked wristbands, roaring joyfully with arms raised",
+    "crimson-red berserker mascot flexing one giant fist toward viewer, fierce grinning eyebrows",
+    "crimson-red berserker mascot standing arms crossed, glaring suspiciously sideways",
+    "crimson-red berserker mascot pointing excitedly upward with fiery orange sparks",
+    "crimson armored T-Rex dinosaur mascot side profile, roaring open mouth, ivory teeth, glowing orange cracks, bronze saddle",
+    "crimson armored T-Rex dinosaur mascot stomping dynamically forward, mouth wide open",
+    "crimson armored T-Rex dinosaur mascot tiny front arms raised snarling playfully with dust puff",
+    "crimson berserker mascot riding atop crimson armored T-Rex mascot mid-charge, fists up gripping leather reins",
+    "ornate golden-bronze chunky cartoon padlock closed tight, glowing amber keyhole",
+    "ornate golden-bronze cartoon padlock burst wide open with golden sparks and broken shackle flying up",
+    "blank shiny golden VIP movie ticket sticker, clean empty amber center, no text",
+    "heavy crossed dark-iron prison bars and snapping chain links bursting outward",
+    "fractured cartoon patchwork planet globe with glowing emerald, orange and cyan tectonic cracks",
+    "vintage cartoon director clapperboard and megaphone crossed with small golden star burst",
+    "prehistoric volcanic canyon mini-island prop with tiny palms, magma crack and dino skull",
+    "dynamic spiky crimson-orange-gold comic explosion starburst VFX sticker",
+])
 
 
 def build_ui(cfg: PipelineConfig) -> gr.Blocks:
@@ -128,7 +152,114 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
             f"Done in {elapsed}s | {image.size[0]}x{image.size[1]} | "
             f"model={model_name} | seed={seed}\nSaved: {img_path}"
         )
+        if model_name == "sdxl" and len(prompt.split()) > 55:
+            status += "\nWarning: Prompt >55 words — SDXL ignores words past ~77 CLIP tokens."
         return image, status
+
+    def run_sprite_sheet(
+        style_prefix: str,
+        items_text: str,
+        negative_prompt: str,
+        model_name: str,
+        grid_choice: str,
+        steps: int,
+        guidance: float,
+        seed_input: float,
+        auto_trim: bool,
+        sheet_size: int,
+        progress=gr.Progress(),
+    ) -> Tuple[Optional[Image.Image], str]:
+        items = [line.strip() for line in (items_text or "").splitlines() if line.strip()]
+        if not items:
+            raise gr.Error("Enter at least one sticker description (one per line).")
+
+        if MODEL_DEFAULTS[model_name]["requires_token"] and not os.environ.get("HF_TOKEN"):
+            raise gr.Error(
+                f"Model '{model_name}' requires HF_TOKEN. Add it in Kaggle Secrets or choose 'sdxl'."
+            )
+
+        cols, rows = [int(x) for x in grid_choice.split("x")]
+        max_cells = cols * rows
+        items = items[:max_cells]
+        base_seed = int(seed_input) if seed_input is not None and int(seed_input) >= 0 else random.randint(0, 2**31 - 1)
+        style_prefix = (style_prefix or "").strip()
+        neg = (negative_prompt or "").strip() or None
+        t0 = time.time()
+
+        if state["generator"] is None or state["model_name"] != model_name:
+            if state["generator"] is not None:
+                state["generator"].unload()
+            progress(0.0, desc=f"Loading {model_name}...")
+            state["generator"] = ImageGenerator(
+                model_name=model_name,
+                device=cfg.devices.generator,
+                cache_dir=cfg.cache_dir,
+            )
+            state["generator"].load()
+            state["model_name"] = model_name
+
+        cells = []
+        total_items = len(items)
+        for idx, desc in enumerate(items):
+            cell_prompt = f"{style_prefix}, {desc}" if style_prefix else desc
+            cell_seed = base_seed + idx
+
+            def step_cb(step: int, total: int, _idx=idx) -> None:
+                frac = (_idx + step / max(total, 1)) / total_items
+                progress(min(0.95, frac), desc=f"Sticker {_idx + 1}/{total_items} — step {step}/{total}")
+
+            cell_img = state["generator"].generate(
+                prompt=cell_prompt,
+                negative_prompt=neg,
+                aspect="1:1",
+                steps=int(steps),
+                guidance=float(guidance),
+                seed=cell_seed,
+                progress_callback=step_cb,
+            )
+            cells.append(cell_img)
+
+        progress(0.97, desc=f"Stitching {cols}x{rows} sprite sheet...")
+        sheet = stitch_sprite_sheet(
+            cells,
+            cols=cols,
+            rows=rows,
+            sheet_size=int(sheet_size),
+            padding_ratio=0.10,
+            auto_trim=bool(auto_trim),
+        )
+
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stem = f"{stamp}_spritesheet_{cols}x{rows}_{base_seed}"
+        img_path = out_dir / f"{stem}.png"
+        meta_path = out_dir / f"{stem}.json"
+        sheet.save(img_path, format="PNG")
+        elapsed = round(time.time() - t0, 2)
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "mode": "sprite_sheet",
+                    "grid": grid_choice,
+                    "style_prefix": style_prefix,
+                    "items": items,
+                    "negative_prompt": neg or "",
+                    "model": model_name,
+                    "base_seed": base_seed,
+                    "steps": int(steps),
+                    "guidance": float(guidance),
+                    "sheet_size": int(sheet_size),
+                    "elapsed_sec": elapsed,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        progress(1.0, desc="Done!")
+        status = (
+            f"Stitched {len(cells)} stickers into {cols}x{rows} ({sheet.size[0]}x{sheet.size[1]}) "
+            f"in {elapsed}s | seed={base_seed}\nSaved: {img_path}"
+        )
+        return sheet, status
 
     default_model = cfg.model if cfg.model in MODEL_DEFAULTS else "sdxl"
     default_meta = MODEL_DEFAULTS[default_model]
@@ -142,69 +273,143 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
     with gr.Blocks(title="2K AI Image Generator") as demo:
         gr.Markdown(f"# 2K AI Image Generation & Upscaling\nRunning on **{gpu_info}**")
 
-        with gr.Row():
-            with gr.Column(scale=1):
-                prompt = gr.Textbox(
-                    label="Prompt",
-                    placeholder="Describe the image you want to generate...",
-                    lines=4,
+        with gr.Tabs():
+            with gr.Tab("Single 2K Image"):
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        prompt = gr.Textbox(
+                            label="Prompt (keep under ~55 words for SDXL)",
+                            placeholder="Describe the image you want to generate...",
+                            lines=4,
+                        )
+                        negative_prompt = gr.Textbox(
+                            label="Negative Prompt (used for SDXL)",
+                            value="blurry, low quality, distorted, watermark, text, monochrome, grayscale",
+                            lines=2,
+                        )
+                        with gr.Row():
+                            model_dd = gr.Dropdown(
+                                choices=list(MODEL_DEFAULTS.keys()),
+                                value=default_model,
+                                label="Model",
+                            )
+                            aspect_dd = gr.Dropdown(
+                                choices=list(ASPECT_RATIOS.keys()),
+                                value=cfg.aspect if cfg.aspect in ASPECT_RATIOS else "16:9",
+                                label="Aspect Ratio",
+                            )
+                        with gr.Row():
+                            steps_sl = gr.Slider(
+                                minimum=4,
+                                maximum=50,
+                                step=1,
+                                value=default_meta["steps"],
+                                label="Steps",
+                            )
+                            guidance_sl = gr.Slider(
+                                minimum=0.0,
+                                maximum=15.0,
+                                step=0.5,
+                                value=default_meta["guidance"],
+                                label="Guidance Scale",
+                            )
+                        with gr.Row():
+                            seed_num = gr.Number(value=-1, precision=0, label="Seed (-1 = random)")
+                            upscale_cb = gr.Checkbox(value=cfg.upscale.enabled, label="2K Upscale (RealESRGAN)")
+
+                        generate_btn = gr.Button("Generate 2K Image", variant="primary")
+
+                    with gr.Column(scale=1):
+                        output_img = gr.Image(label="Generated Image", type="pil")
+                        status_box = gr.Textbox(label="Status / Output Path", interactive=False, lines=3)
+
+                model_dd.change(fn=on_model_change, inputs=[model_dd], outputs=[steps_sl, guidance_sl])
+                generate_btn.click(
+                    fn=run_generation,
+                    inputs=[
+                        prompt,
+                        negative_prompt,
+                        model_dd,
+                        aspect_dd,
+                        steps_sl,
+                        guidance_sl,
+                        seed_num,
+                        upscale_cb,
+                    ],
+                    outputs=[output_img, status_box],
                 )
-                negative_prompt = gr.Textbox(
-                    label="Negative Prompt (used for SDXL)",
-                    value="blurry, low quality, distorted, watermark, text",
-                    lines=2,
+
+            with gr.Tab("Sprite Sheet (4x4 Stitch)"):
+                gr.Markdown(
+                    "Generates each sticker **individually** (vivid colors, short prompt) and stitches them into "
+                    "a clean, zero-grid-line `#FFFFFF` sprite sheet."
                 )
                 with gr.Row():
-                    model_dd = gr.Dropdown(
-                        choices=list(MODEL_DEFAULTS.keys()),
-                        value=default_model,
-                        label="Model",
-                    )
-                    aspect_dd = gr.Dropdown(
-                        choices=list(ASPECT_RATIOS.keys()),
-                        value=cfg.aspect if cfg.aspect in ASPECT_RATIOS else "16:9",
-                        label="Aspect Ratio",
-                    )
-                with gr.Row():
-                    steps_sl = gr.Slider(
-                        minimum=4,
-                        maximum=50,
-                        step=1,
-                        value=default_meta["steps"],
-                        label="Steps",
-                    )
-                    guidance_sl = gr.Slider(
-                        minimum=0.0,
-                        maximum=15.0,
-                        step=0.5,
-                        value=default_meta["guidance"],
-                        label="Guidance Scale",
-                    )
-                with gr.Row():
-                    seed_num = gr.Number(value=-1, precision=0, label="Seed (-1 = random)")
-                    upscale_cb = gr.Checkbox(value=cfg.upscale.enabled, label="2K Upscale (RealESRGAN)")
+                    with gr.Column(scale=1):
+                        sheet_style = gr.Textbox(
+                            label="Shared Style Prefix",
+                            value=DEFAULT_SHEET_STYLE,
+                            lines=2,
+                        )
+                        sheet_items = gr.Textbox(
+                            label="Stickers (1 short prompt per line)",
+                            value=DEFAULT_SHEET_ITEMS,
+                            lines=10,
+                        )
+                        sheet_neg = gr.Textbox(
+                            label="Negative Prompt",
+                            value=(
+                                "grid lines, border, frame, collage, multiple objects, text, letters, numbers, "
+                                "watermark, grayscale, monochrome, dark background, photorealistic, 3d cgi"
+                            ),
+                            lines=2,
+                        )
+                        with gr.Row():
+                            sheet_model = gr.Dropdown(
+                                choices=list(MODEL_DEFAULTS.keys()),
+                                value=default_model,
+                                label="Model",
+                            )
+                            sheet_grid = gr.Dropdown(
+                                choices=["2x2", "3x3", "4x4"],
+                                value="4x4",
+                                label="Grid",
+                            )
+                            sheet_size = gr.Dropdown(
+                                choices=[2048, 3072, 4096],
+                                value=2048,
+                                label="Sheet Size (px)",
+                            )
+                        with gr.Row():
+                            sheet_steps = gr.Slider(4, 40, step=1, value=25, label="Steps per Sticker")
+                            sheet_guidance = gr.Slider(0.0, 15.0, step=0.5, value=7.0, label="Guidance")
+                        with gr.Row():
+                            sheet_seed = gr.Number(value=-1, precision=0, label="Base Seed (-1 = random)")
+                            sheet_trim = gr.Checkbox(value=True, label="Auto-trim & Center White Margin")
 
-                generate_btn = gr.Button("Generate 2K Image", variant="primary")
+                        sheet_btn = gr.Button("Generate Sprite Sheet", variant="primary")
 
-            with gr.Column(scale=1):
-                output_img = gr.Image(label="Generated Image", type="pil")
-                status_box = gr.Textbox(label="Status / Output Path", interactive=False, lines=2)
+                    with gr.Column(scale=1):
+                        sheet_output = gr.Image(label="Stitched Sprite Sheet", type="pil")
+                        sheet_status = gr.Textbox(label="Status / Output Path", interactive=False, lines=2)
 
-        model_dd.change(fn=on_model_change, inputs=[model_dd], outputs=[steps_sl, guidance_sl])
-        generate_btn.click(
-            fn=run_generation,
-            inputs=[
-                prompt,
-                negative_prompt,
-                model_dd,
-                aspect_dd,
-                steps_sl,
-                guidance_sl,
-                seed_num,
-                upscale_cb,
-            ],
-            outputs=[output_img, status_box],
-        )
+                sheet_model.change(fn=on_model_change, inputs=[sheet_model], outputs=[sheet_steps, sheet_guidance])
+                sheet_btn.click(
+                    fn=run_sprite_sheet,
+                    inputs=[
+                        sheet_style,
+                        sheet_items,
+                        sheet_neg,
+                        sheet_model,
+                        sheet_grid,
+                        sheet_steps,
+                        sheet_guidance,
+                        sheet_seed,
+                        sheet_trim,
+                        sheet_size,
+                    ],
+                    outputs=[sheet_output, sheet_status],
+                )
 
     return demo
 

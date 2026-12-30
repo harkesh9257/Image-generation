@@ -4,6 +4,7 @@ from typing import Callable, Optional
 
 import torch
 from diffusers import (
+    AutoencoderKL,
     BitsAndBytesConfig,
     FluxPipeline,
     FluxTransformer2DModel,
@@ -66,14 +67,26 @@ class ImageGenerator:
                 gpu_idx = int(self.device.split(":")[1]) if ":" in self.device else 0
                 self.pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
         else:
-            self.pipe = StableDiffusionXLPipeline.from_pretrained(
-                repo_id,
-                torch_dtype=dtype,
-                variant="fp16" if dtype == torch.float16 else None,
-                use_safetensors=True,
-                token=self.hf_token,
-                cache_dir=self.cache_dir,
-            )
+            sdxl_kwargs = {
+                "torch_dtype": dtype,
+                "variant": "fp16" if dtype == torch.float16 else None,
+                "use_safetensors": True,
+                "token": self.hf_token,
+                "cache_dir": self.cache_dir,
+            }
+            if dtype == torch.float16:
+                try:
+                    vae = AutoencoderKL.from_pretrained(
+                        "madebyollin/sdxl-vae-fp16-fix",
+                        torch_dtype=torch.float16,
+                        cache_dir=self.cache_dir,
+                    )
+                    sdxl_kwargs["vae"] = vae
+                    print("Loaded madebyollin/sdxl-vae-fp16-fix for accurate fp16 colors.", flush=True)
+                except Exception as exc:
+                    print(f"Warning: could not load sdxl-vae-fp16-fix ({exc}); using default VAE.", flush=True)
+
+            self.pipe = StableDiffusionXLPipeline.from_pretrained(repo_id, **sdxl_kwargs)
             self.pipe.to(self.device)
             if hasattr(self.pipe, "enable_vae_slicing"):
                 self.pipe.enable_vae_slicing()
