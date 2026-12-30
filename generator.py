@@ -56,16 +56,43 @@ class ImageGenerator:
         self._log_free_disk()
 
         if self.arch == "flux":
+            multi_gpu = torch.cuda.is_available() and torch.cuda.device_count() > 1
             if self.meta.get("prequantized"):
                 # Pre-quantized BnB 4-bit repo already stores quantization_config; match its bfloat16 compute dtype
                 flux_dtype = torch.bfloat16 if self.device.startswith("cuda") else torch.float32
                 print(f"Loading pre-quantized FLUX 4-bit from {repo_id}...", flush=True)
-                self.pipe = FluxPipeline.from_pretrained(
-                    repo_id,
-                    torch_dtype=flux_dtype,
-                    token=self.hf_token,
-                    cache_dir=self.cache_dir,
-                )
+                loaded_sharded = False
+                if multi_gpu:
+                    try:
+                        max_mem = {i: "13GiB" for i in range(torch.cuda.device_count())}
+                        self.pipe = FluxPipeline.from_pretrained(
+                            repo_id,
+                            torch_dtype=flux_dtype,
+                            device_map="balanced",
+                            max_memory=max_mem,
+                            token=self.hf_token,
+                            cache_dir=self.cache_dir,
+                        )
+                        loaded_sharded = True
+                        print(
+                            f"Sharded FLUX across {torch.cuda.device_count()} GPUs (zero CPU offload).",
+                            flush=True,
+                        )
+                    except Exception as exc:
+                        print(
+                            f"Warning: dual-GPU sharding failed ({exc}); falling back to single-GPU CPU offload.",
+                            flush=True,
+                        )
+                if not loaded_sharded:
+                    self.pipe = FluxPipeline.from_pretrained(
+                        repo_id,
+                        torch_dtype=flux_dtype,
+                        token=self.hf_token,
+                        cache_dir=self.cache_dir,
+                    )
+                    if self.device.startswith("cuda"):
+                        gpu_idx = int(self.device.split(":")[1]) if ":" in self.device else 0
+                        self.pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
             else:
                 dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
                 quant_config = BitsAndBytesConfig(
@@ -88,10 +115,10 @@ class ImageGenerator:
                     token=self.hf_token,
                     cache_dir=self.cache_dir,
                 )
+                if self.device.startswith("cuda"):
+                    gpu_idx = int(self.device.split(":")[1]) if ":" in self.device else 0
+                    self.pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
 
-            if self.device.startswith("cuda"):
-                gpu_idx = int(self.device.split(":")[1]) if ":" in self.device else 0
-                self.pipe.enable_model_cpu_offload(gpu_id=gpu_idx)
             if hasattr(self.pipe, "vae"):
                 if hasattr(self.pipe.vae, "enable_tiling"):
                     self.pipe.vae.enable_tiling()

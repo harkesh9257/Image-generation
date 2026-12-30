@@ -1,6 +1,6 @@
 # Default configuration for 2K AI Image Generation & Upscaling Pipeline
 
-model: flux-dev-4bit     # Best quality, zero HF_TOKEN! Options: flux-dev-4bit, juggernaut-xl, dreamshaper-xl, realvis-xl, sdxl, flux-dev, flux-schnell
+model: flux-dev-4bit     # Options: flux-dev-4bit, flux-schnell-4bit, juggernaut-xl, dreamshaper-xl, realvis-xl, sdxl
 aspect: "1:1"            # Options: 1:1, 16:9, 9:16, 4:3, 3:4
 steps: null              # null = use model default
 guidance: null           # null = use model default
@@ -8,7 +8,7 @@ guidance: null           # null = use model default
 upscale:
   enabled: true
   mode: esrgan           # Options: esrgan (future: tiled-ai)
-  model_name: RealESRGAN_x2plus
+  model_name: 4x-UltraSharp   # Options: 4x-UltraSharp (sharpest), RealESRGAN_x2plus (fastest)
   target_long_edge: 2048
 
 devices:

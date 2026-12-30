@@ -17,11 +17,23 @@ MODEL_DEFAULTS: Dict[str, Dict] = {
         "repo_id": "diffusers/FLUX.1-dev-bnb-4bit",
         "arch": "flux",
         "prequantized": True,
-        "steps": 28,
+        "steps": 20,
         "guidance": 3.5,
+        "max_sequence_length": 512,
         "requires_token": False,
         "scheduler": "default",
-        "label": "FLUX.1-dev 4-bit (Best Quality, 512-tok, No Token)",
+        "label": "FLUX.1-dev 4-bit (Best Quality, 20 steps, No Token)",
+    },
+    "flux-schnell-4bit": {
+        "repo_id": "magespace/FLUX.1-schnell-bnb-nf4",
+        "arch": "flux",
+        "prequantized": True,
+        "steps": 4,
+        "guidance": 0.0,
+        "max_sequence_length": 512,
+        "requires_token": False,
+        "scheduler": "default",
+        "label": "FLUX.1-schnell 4-bit (Fast 4 steps, 512-tok, No Token)",
     },
     "juggernaut-xl": {
         "repo_id": "RunDiffusion/Juggernaut-XL-v9",
@@ -69,6 +81,7 @@ MODEL_DEFAULTS: Dict[str, Dict] = {
         "prequantized": False,
         "steps": 28,
         "guidance": 3.5,
+        "max_sequence_length": 512,
         "requires_token": True,
         "scheduler": "default",
         "label": "FLUX.1-dev Official (Needs HF_TOKEN)",
@@ -79,6 +92,7 @@ MODEL_DEFAULTS: Dict[str, Dict] = {
         "prequantized": False,
         "steps": 4,
         "guidance": 0.0,
+        "max_sequence_length": 512,
         "requires_token": True,
         "scheduler": "default",
         "label": "FLUX.1-schnell Official (Fast, Needs HF_TOKEN)",
@@ -90,7 +104,7 @@ MODEL_DEFAULTS: Dict[str, Dict] = {
 class UpscaleConfig:
     enabled: bool = True
     mode: str = "esrgan"
-    model_name: str = "RealESRGAN_x2plus"
+    model_name: str = "4x-UltraSharp"
     target_long_edge: int = 2048
 
 

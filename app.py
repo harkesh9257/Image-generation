@@ -50,6 +50,7 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
         "generator": None,
         "model_name": None,
         "upscaler": None,
+        "upscaler_name": None,
     }
     out_dir = Path(cfg.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -68,6 +69,7 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
         guidance: float,
         seed_input: float,
         do_upscale: bool,
+        upscaler_name: str,
         progress=gr.Progress(),
     ) -> Tuple[Optional[Image.Image], str]:
         prompt = (prompt or "").strip()
@@ -114,15 +116,19 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
             state["model_name"] = None
 
         if do_upscale:
-            progress(0.88, desc=f"Upscaling to 2K ({cfg.upscale.model_name})...")
-            if state["upscaler"] is None:
+            chosen_upscaler = upscaler_name or cfg.upscale.model_name
+            progress(0.88, desc=f"Upscaling to 2K ({chosen_upscaler})...")
+            if state["upscaler"] is None or state["upscaler_name"] != chosen_upscaler:
+                if state["upscaler"] is not None:
+                    state["upscaler"].unload()
                 state["upscaler"] = ImageUpscaler(
-                    model_name=cfg.upscale.model_name,
+                    model_name=chosen_upscaler,
                     mode=cfg.upscale.mode,
                     target_long_edge=cfg.upscale.target_long_edge,
                     device=cfg.devices.upscaler,
                     cache_dir=cfg.cache_dir,
                 )
+                state["upscaler_name"] = chosen_upscaler
             image = state["upscaler"].upscale(image)
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
@@ -142,7 +148,7 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
             "steps": int(steps),
             "guidance": float(guidance),
             "upscaled": bool(do_upscale),
-            "upscale_model": cfg.upscale.model_name if do_upscale else None,
+            "upscale_model": (upscaler_name or cfg.upscale.model_name) if do_upscale else None,
             "elapsed_sec": elapsed,
         }
         meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
@@ -337,7 +343,15 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                             )
                         with gr.Row():
                             seed_num = gr.Number(value=-1, precision=0, label="Seed (-1 = random)")
-                            upscale_cb = gr.Checkbox(value=cfg.upscale.enabled, label="2K Upscale (RealESRGAN)")
+                            upscale_cb = gr.Checkbox(value=cfg.upscale.enabled, label="Enable 2K Upscale")
+                            upscaler_dd = gr.Dropdown(
+                                choices=[
+                                    ("4x-UltraSharp (Sharpest, tiled)", "4x-UltraSharp"),
+                                    ("RealESRGAN x2plus (Fastest)", "RealESRGAN_x2plus"),
+                                ],
+                                value=cfg.upscale.model_name,
+                                label="Upscaler",
+                            )
 
                         with gr.Row():
                             generate_btn = gr.Button("Generate 2K Image", variant="primary")
@@ -360,6 +374,7 @@ def build_ui(cfg: PipelineConfig) -> gr.Blocks:
                         guidance_sl,
                         seed_num,
                         upscale_cb,
+                        upscaler_dd,
                     ],
                     outputs=[output_img, status_box],
                 )
