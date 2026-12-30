@@ -295,8 +295,21 @@ class ImageGenerator:
 
     def unload(self) -> None:
         if self.pipe is not None:
+            # Remove accelerate device_map hooks so GPU memory is released cleanly on model switch
+            try:
+                from accelerate.hooks import remove_hook_from_module
+
+                for attr in ("transformer", "text_encoder", "text_encoder_2", "vae", "unet"):
+                    mod = getattr(self.pipe, attr, None)
+                    if mod is not None:
+                        remove_hook_from_module(mod, recurse=True)
+            except Exception:
+                pass
             del self.pipe
             self.pipe = None
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+        gc.collect()
+        if torch.cuda.is_available():
+            for i in range(torch.cuda.device_count()):
+                with torch.cuda.device(i):
+                    torch.cuda.empty_cache()
+                    torch.cuda.ipc_collect()
