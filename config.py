@@ -50,7 +50,7 @@ class DeviceConfig:
 
 @dataclass
 class PipelineConfig:
-    model: str = "flux-dev"
+    model: str = "flux-schnell"
     aspect: str = "1:1"
     steps: Optional[int] = None
     guidance: Optional[float] = None

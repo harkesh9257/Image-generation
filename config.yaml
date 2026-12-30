@@ -1,6 +1,6 @@
 # Default configuration for 2K AI Image Generation & Upscaling Pipeline
 
-model: flux-dev          # Options: flux-dev, flux-schnell, sdxl
+model: flux-schnell      # Options: flux-schnell (no token), flux-dev (needs HF_TOKEN), sdxl
 aspect: "1:1"            # Options: 1:1, 16:9, 9:16, 4:3, 3:4
 steps: null              # null = use model default (flux-dev: 28, flux-schnell: 4, sdxl: 30)
 guidance: null           # null = use model default (flux-dev: 3.5, flux-schnell: 0.0, sdxl: 7.0)
