@@ -1,6 +1,6 @@
 import gc
 import os
-from typing import Optional
+from typing import Callable, Optional
 
 import torch
 from diffusers import (
@@ -85,6 +85,8 @@ class ImageGenerator:
         steps: Optional[int] = None,
         guidance: Optional[float] = None,
         seed: Optional[int] = None,
+        negative_prompt: Optional[str] = None,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> Image.Image:
         self.load()
         width, height = ASPECT_RATIOS.get(aspect, (1024, 1024))
@@ -94,14 +96,25 @@ class ImageGenerator:
         gen_device = self.device if self.model_name == "sdxl" else "cpu"
         generator = torch.Generator(device=gen_device).manual_seed(seed) if seed is not None else None
 
-        result = self.pipe(
-            prompt=prompt,
-            width=width,
-            height=height,
-            num_inference_steps=num_steps,
-            guidance_scale=guidance_scale,
-            generator=generator,
-        )
+        kwargs = {
+            "prompt": prompt,
+            "width": width,
+            "height": height,
+            "num_inference_steps": num_steps,
+            "guidance_scale": guidance_scale,
+            "generator": generator,
+        }
+        if self.model_name == "sdxl" and negative_prompt:
+            kwargs["negative_prompt"] = negative_prompt
+
+        if progress_callback is not None:
+            def _on_step_end(pipe, step_index, timestep, callback_kwargs):
+                progress_callback(step_index + 1, num_steps)
+                return callback_kwargs
+
+            kwargs["callback_on_step_end"] = _on_step_end
+
+        result = self.pipe(**kwargs)
         return result.images[0]
 
     def unload(self) -> None:

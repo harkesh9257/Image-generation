@@ -6,9 +6,30 @@ Modular GitHub-driven 2K image generation pipeline for **Kaggle Free Tier (2× T
 - **2K Upscaler:** `spandrel` + `RealESRGAN_x2plus` (no `basicsr` dependency)
 - **Dual-T4 Support:** Generator on `cuda:0`, upscaler on `cuda:1` (auto-falls back to sequential on 1 GPU)
 
-## One-Command Kaggle Runner
+- **Prompt UI:** `app.py` (Gradio web interface with live step progress bar, `--tunnel gradio` or `--tunnel bore`)
 
-Add your `HF_TOKEN` in Kaggle **Add-ons → Secrets** (required for `flux-dev`), then paste this single cell into your Kaggle notebook:
+## One-Command Kaggle Prompt UI
+
+Paste this single cell into your Kaggle notebook to pull the latest code and open the browser prompt interface:
+
+```python
+import os, subprocess
+
+REPO_DIR = "/kaggle/working/Image-generation"
+if os.path.exists(REPO_DIR):
+    subprocess.run(["git", "-C", REPO_DIR, "pull"], check=True)
+else:
+    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/harkesh9257/Image-generation.git", REPO_DIR], check=True)
+
+subprocess.run(["bash", f"{REPO_DIR}/setup_kaggle.sh"], check=True)
+subprocess.run(["python", f"{REPO_DIR}/app.py", "--tunnel", "bore"], check=True)
+```
+
+*(Change `"bore"` to `"gradio"` if you prefer a `*.gradio.live` link instead of `http://bore.pub:<PORT>`.)*
+
+## One-Command Kaggle CLI Runner
+
+Add your `HF_TOKEN` in Kaggle **Add-ons → Secrets** only if using `flux-dev` or `flux-schnell`, then paste this single cell into your Kaggle notebook:
 
 ```python
 import os, subprocess
