@@ -75,7 +75,8 @@ class ImageGenerator:
                 cache_dir=self.cache_dir,
             )
             self.pipe.to(self.device)
-            self.pipe.enable_vae_slicing()
+            if hasattr(self.pipe, "enable_vae_slicing"):
+                self.pipe.enable_vae_slicing()
 
     def generate(
         self,
